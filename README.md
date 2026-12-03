@@ -1,61 +1,76 @@
 # Tiled CUDA GEMM Kernel
 
-Custom FP16 matrix multiplication in CUDA C++, exposed through a PyTorch C++ extension. The tiled kernel uses shared-memory tiles and 2x2 register blocking: each 16x16 thread block computes a 32x32 output tile with four FP32 accumulators per thread. A separate naive global-memory CUDA kernel is the performance baseline.
+A custom FP16 matrix-multiplication project in CUDA C++, exposed through a lazily compiled PyTorch C++ extension. It includes a naive global-memory baseline and a shared-memory tiled kernel with 2x2 register blocking.
 
 ## Repository layout
 
-- `csrc/gemm_kernel.cu`: naive and shared-memory/register-blocked CUDA kernels.
-- `csrc/bindings.cpp`: PyTorch C++ extension bindings and input validation.
-- `src/tiled_gemm/`: Python API and lazy extension loader.
-- `tests/`: correctness checks against PyTorch matmul and invalid-input handling.
-- `benchmarks/bench_gemm.py`: repeated CUDA-event latency comparison.
-- `benchmarks/profile_gemm.py`: isolated kernel launch for Nsight Compute.
-- `docs/architecture.md`: kernel mapping and memory strategy.
-- `notebooks/colab_gpu_validation.ipynb`: Colab GPU build/test/benchmark workflow.
+- csrc/gemm_kernel.cu: naive and tiled CUDA kernels.
+- csrc/bindings.cpp: PyTorch C++ bindings and input validation.
+- src/tiled_gemm/: Python API and JIT extension loader.
+- tests/test_gemm.py: correctness and input-validation tests.
+- benchmarks/bench_gemm.py: paired, randomized CUDA-event latency benchmark.
+- benchmarks/profile_gemm.py: isolated kernel launch for Nsight Compute.
+- docs/architecture.md: kernel mapping and memory strategy.
+- notebooks/colab_gpu_validation.ipynb: Colab GPU build/test/benchmark workflow.
+- benchmark-results/: measured benchmark summary and methodology.
 
-## Build requirements
+## Requirements and setup
 
-Linux or Colab, NVIDIA GPU, compatible NVIDIA driver and CUDA toolkit (`nvcc`), CUDA-enabled PyTorch, Python 3.10+, C++17 compiler, and CMake 3.24+ for the standalone CMake build.
+Tested in Google Colab with an NVIDIA Tesla T4, CUDA 13.0, PyTorch 2.14.1+cu130, Python 3.13, and nvcc. The extension uses C++20 to match this PyTorch build.
 
-Python extension (JIT-compiles the CUDA sources on first call):
-```bash
-pip install torch pytest
-pip install -e '.[test]'
-```
+    pip install ninja
+    pip install -e '.[test]'
+    pytest -q
 
-Standalone CMake build:
-```bash
-cmake -S . -B build -DCMAKE_PREFIX_PATH="$(python -c 'import torch; print(torch.utils.cmake_prefix_path)')"
-cmake --build build -j
-```
+The first call to either kernel JIT-compiles the C++/CUDA extension. A compatible NVIDIA driver, CUDA toolkit (nvcc), CUDA-enabled PyTorch, C++20-compatible compiler, and Ninja are required.
 
 ## Usage
 
-```python
-import torch
-from tiled_gemm import tiled_gemm
+    import torch
+    from tiled_gemm import tiled_gemm
 
-a = torch.randn(512, 768, device="cuda", dtype=torch.float16)
-b = torch.randn(768, 256, device="cuda", dtype=torch.float16)
-c = tiled_gemm(a, b)
-torch.testing.assert_close(c, a @ b, atol=2e-2, rtol=2e-2)
-```
+    a = torch.randn(512, 768, device="cuda", dtype=torch.float16)
+    b = torch.randn(768, 256, device="cuda", dtype=torch.float16)
+    c = tiled_gemm(a, b)
+    torch.testing.assert_close(c, a @ b, atol=2e-2, rtol=2e-2)
 
-## Tests and benchmark
+Inputs must be compatible CUDA FP16 matrices. The operation returns an FP16 matrix; accumulation is performed in FP32.
 
-```bash
-pytest -q
-python benchmarks/bench_gemm.py --m 1024 --n 1024 --k 1024 --warmup 20 --repeats 200 --output benchmark-results/colab_gpu.json
-ncu --set full --target-processes all python benchmarks/profile_gemm.py --kernel naive --m 1024 --n 1024 --k 1024
-ncu --set full --target-processes all python benchmarks/profile_gemm.py --kernel tiled --m 1024 --n 1024 --k 1024
-```
+## Tests
 
-The benchmark compares the tiled kernel with this project's own naive CUDA kernel on identical inputs and reports median latency reduction. PyTorch matmul is a correctness reference, not the performance baseline: it typically dispatches to highly optimized vendor libraries, so this educational custom kernel is not expected to win universally.
+The Colab Tesla T4 validation run completed with **4 tests passed**. Tested shapes included non-multiples of the tile dimensions and larger square/rectangular matrices. This is a recorded Colab run, not a claim that every CUDA architecture or environment has been tested.
 
-## Performance status
+## Performance results
 
-No GPU benchmark or Nsight Compute profile has been committed yet. The resume targets are **32% lower FP16 latency** and **18% higher achieved occupancy** versus the naive baseline. These are targets to validate, not assumed results. We will record actual measurements, GPU/software versions, and profiler output before treating either claim as verified.
+On a Tesla T4, for FP16 matrices of shape 1024×1024, the paired benchmark ran 30 warmup iterations per kernel and 200 randomized paired timing rounds:
+
+| Metric | Result |
+|---|---:|
+| Tiled kernel median | 1.192 ms |
+| Naive kernel median | 4.099 ms |
+| Median of paired latency reductions | 71.03% |
+| Approximate ratio of the two medians | 3.44× |
+| GPU | NVIDIA Tesla T4 |
+| PyTorch / CUDA | 2.14.1+cu130 / 13.0 |
+
+A separate 256×256 run measured 0.0741 ms tiled versus 0.1876 ms naive (60.51% latency reduction). These comparisons are against this repository's own naive CUDA kernel—not against cuBLAS or optimized PyTorch matrix multiplication. Results are specific to the tested T4, shapes, and runtime conditions.
+
+See benchmark-results/colab_gpu_1024_paired.md for the recorded methodology and profiler observations.
+
+## Nsight Compute observations
+
+Nsight Compute 2025.3.1 reports for the 1024×1024 launch showed:
+
+| Metric | Naive | Tiled |
+|---|---:|---:|
+| Achieved occupancy | 98.78% | 94.90% |
+| Active warps per SM | 31.61 | 30.37 |
+| Registers per thread | 26 | 49 |
+| Shared memory per block | 0 KB | 2.05 KB |
+| SM throughput | 63.72% | 83.47% |
+
+The tiled kernel's achieved occupancy was lower, not 18% higher. The tiled kernel nevertheless showed higher reported SM throughput and lower benchmark latency. Occupancy alone is not a performance score. Profiler-instrumented kernel durations should not be compared directly with ordinary CUDA-event benchmark timings.
 
 ## Scope and limitations
 
-The implementation uses FP32 accumulators and shared-memory tiles with 2x2 register blocking. It does not implement Tensor Core MMA, autotuning, double buffering, split-K, or architecture-specific tuning. It is an educational kernel/profiling project, not a cuBLAS replacement.
+This is an educational CUDA kernel and profiling project, not a cuBLAS replacement. It does not currently implement Tensor Core MMA, autotuning, double buffering, split-K, or architecture-specific tuning. Performance is workload- and GPU-dependent.
