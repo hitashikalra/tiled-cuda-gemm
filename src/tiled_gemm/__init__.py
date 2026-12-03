@@ -9,7 +9,7 @@ def _load():
   root=Path(__file__).resolve().parents[2]
   csrc=root/"csrc"
   _ext=load(name="tiled_gemm_ext",sources=[str(csrc/"bindings.cpp"),str(csrc/"gemm_kernel.cu")],
-            extra_cflags=["-O3","-std=c++17"],extra_cuda_cflags=["-O3","-std=c++17"],verbose=True)
+            extra_cflags=["-O3","-std=c++20"],extra_cuda_cflags=["-O3","-std=c++20"],verbose=True)
  return _ext
 def _validate(a,b):
  if not isinstance(a,torch.Tensor) or not isinstance(b,torch.Tensor): raise TypeError("inputs must be torch tensors")
