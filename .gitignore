@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+build/
+dist/
+
+# PyTorch / CUDA extension build artifacts
+*.so
+*.o
+*.a
+*.ptx
+*.cubin
+torch_extensions/
+*.ncu-rep
+*.sqlite
+
+# Local benchmark outputs (commit reviewed summaries, not transient dumps)
+benchmark-results/*.json
+benchmark-results/*.csv
+
+# Notebook checkpoints
+.ipynb_checkpoints/
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
